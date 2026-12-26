@@ -1,0 +1,17 @@
+[Unit]
+Description=Extinction automatique de l'ecran (retroeclairage) sur Raspberry Pi
+Documentation=man:swayidle(1)
+# Sous labwc, graphical-session.target n'est jamais active : on ne l'utilise pas.
+# Le demon attend lui-meme l'apparition du socket Wayland, donc aucun ordre
+# de dependance n'est necessaire.
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/home/pi/.local/bin/pidimd
+Restart=on-failure
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target
