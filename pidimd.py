@@ -5,12 +5,13 @@ pidimd — extinction/réveil intelligents du retroéclairage sur Raspberry Pi O
 Principe :
   * l'inactivité est détectée par `swayidle` (protocole ext_idle_notifier_v1 supporté par labwc) ;
   * au terme du délai d'inactivité, la luminosité du backlight descend à `dim_level` (défaut 15 %) ;
+    avec `dim_level` à 0, les sorties Wayland sont éteintes avec `wlopm` ;
   * dès le retour d'activité, la luminosité d'avant est restaurée ;
   * une petite API HTTP JSON (locale par défaut) permet de piloter tout ça à distance.
 
 Fichiers :
   ~/.config/pidimd/config.json   configuration (timeout, dim_level, port, token…)
-  ~/.local/state/pidimd/state.json  état persistant (luminosité de référence)
+  ~/.local/state/pidimd/state.json  état persistant (luminosité de référence et écran éteint)
 """
 from __future__ import annotations
 
@@ -147,6 +148,7 @@ class Daemon:
         self.state = load_state()
         self.state.setdefault("baseline", None)
         self.state.setdefault("dimmed", False)
+        self.state.setdefault("screen_off", False)
         self.state.setdefault("idle_since", None)
         self.state.setdefault("last_activity", None)
         self._stop = threading.Event()
@@ -168,12 +170,37 @@ class Daemon:
             "brightness": cur,
             "baseline": self.state.get("baseline"),
             "dimmed": bool(self.state.get("dimmed")),
+            "screen_off": bool(self.state.get("screen_off")),
             "idle_since": self.state.get("idle_since"),
             "last_activity": self.state.get("last_activity"),
             "device": backlight_paths(self.config)[0],
         }
 
     # -- actions ---------------------------------------------------------
+    def _set_outputs_power(self, on: bool) -> str | None:
+        option = "--on" if on else "--off"
+        try:
+            result = subprocess.run(
+                ["wlopm", option, "*"], env=self._sway_env(),
+                capture_output=True, text=True, check=False,
+            )
+        except OSError as exc:
+            return f"impossible d'exécuter wlopm {option} : {exc}"
+        if result.returncode != 0:
+            detail = (result.stderr or "").strip() or f"code de sortie {result.returncode}"
+            return f"échec de wlopm {option} : {detail}"
+        return None
+
+    def _wake_outputs(self) -> str | None:
+        if not self.state.get("screen_off"):
+            return None
+        error = self._set_outputs_power(on=True)
+        if error:
+            return error
+        self.state["screen_off"] = False
+        save_state(self.state)
+        return None
+
     def apply_dim(self) -> dict:
         with self.lock:
             cur = self.current()
@@ -183,7 +210,17 @@ class Daemon:
                 self.state["dimmed"] = True
                 self.state["idle_since"] = time.time()
             level = self.config["dim_level"]
-            set_percent(self.config, level)
+            if level == 0:
+                if not self.state.get("screen_off"):
+                    error = self._set_outputs_power(on=False)
+                    if error:
+                        save_state(self.state)
+                        result = self.snapshot()
+                        result["error"] = error
+                        return result
+                    self.state["screen_off"] = True
+            elif not self.state.get("screen_off"):
+                set_percent(self.config, level)
             save_state(self.state)
             return self.snapshot()
 
@@ -193,6 +230,11 @@ class Daemon:
             if baseline is None:
                 cur = self.current()
                 baseline = cur["percent"] if cur["percent"] is not None else 100.0
+            error = self._wake_outputs()
+            if error:
+                result = self.snapshot()
+                result["error"] = error
+                return result
             set_percent(self.config, baseline)
             self.state["dimmed"] = False
             self.state["idle_since"] = None
@@ -202,10 +244,28 @@ class Daemon:
 
     def set_brightness(self, percent: float) -> dict:
         with self.lock:
+            error = self._wake_outputs()
+            if error:
+                return {"error": error}
             raw = set_percent(self.config, percent)
             if raw is None:
                 return {"error": "backlight indisponible"}
             self.state["baseline"] = round(100.0 * raw / max(1, backlight_paths(self.config)[1]), 1)
+            self.state["dimmed"] = False
+            self.state["idle_since"] = None
+            save_state(self.state)
+            return self.snapshot()
+
+    def set_raw_brightness(self, raw: int) -> dict:
+        with self.lock:
+            error = self._wake_outputs()
+            if error:
+                return {"error": error}
+            path, mx = backlight_paths(self.config)
+            if not path or not write_brightness(self.config, raw):
+                return {"error": "backlight indisponible"}
+            bounded_raw = max(0, min(mx, int(raw)))
+            self.state["baseline"] = percent_of(bounded_raw, mx)
             self.state["dimmed"] = False
             self.state["idle_since"] = None
             save_state(self.state)
@@ -383,13 +443,7 @@ def make_handler(daemon: Daemon):
                 if "percent" in body:
                     self._send(200, daemon.set_brightness(float(body["percent"])))
                 elif "raw" in body:
-                    with daemon.lock:
-                        raw = int(body["raw"])
-                        write_brightness(daemon.config, raw)
-                        daemon.state["baseline"] = percent_of(raw, backlight_paths(daemon.config)[1])
-                        daemon.state["dimmed"] = False
-                        save_state(daemon.state)
-                    self._send(200, daemon.snapshot())
+                    self._send(200, daemon.set_raw_brightness(int(body["raw"])))
                 else:
                     self._send(400, {"error": "percent ou raw attendu"})
             elif route == "/api/dim":

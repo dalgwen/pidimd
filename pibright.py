@@ -202,9 +202,14 @@ def main(argv: list[str]) -> int:
 
     if cmd == "dim":
         res = api("/api/dim", "POST", {})
+        direct = bool(res.get("offline"))
         if res.get("offline"):
             level = config().get("dim_level", 15)
             res = direct_dim(level)
+        if "error" in res:
+            print(res["error"], file=sys.stderr)
+            return 1
+        if direct:
             print(f"veille activée manuellement — luminosité {res.get('percent')}%")
             return 0
         print(f"veille activée — luminosité {fmt_brightness(res.get('brightness', {}))}")
@@ -212,8 +217,13 @@ def main(argv: list[str]) -> int:
 
     if cmd in ("undim", "wake", "restore"):
         res = api("/api/undim", "POST", {})
+        direct = bool(res.get("offline"))
         if res.get("offline"):
             res = direct_undim()
+        if "error" in res:
+            print(res["error"], file=sys.stderr)
+            return 1
+        if direct:
             print(f"veille levée — luminosité {res.get('percent')}%")
             return 0
         print(f"veille levée — luminosité {fmt_brightness(res.get('brightness', {}))}")
