@@ -8,7 +8,7 @@ After=network.target
 
 [Service]
 Type=simple
-ExecStart=/home/pi/.local/bin/pidimd
+ExecStart=%h/.local/bin/pidimd
 Restart=on-failure
 RestartSec=5
 Environment=PYTHONUNBUFFERED=1
