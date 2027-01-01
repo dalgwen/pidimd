@@ -13,6 +13,7 @@ Exemples :
   pibright undim                 rallume immédiatement
   pibright timeout 600           délai d'inactivité avant extinction (secondes)
   pibright dim-level 10          luminosité cible pendant la veille (%)
+  pibright active-level 100      luminosité appliquée au réveil (%)
   pibright enable | disable      active / désactive l'extinction automatique
   pibright api /api/state        appel API brut
 """
@@ -124,10 +125,7 @@ def direct_dim(level: float) -> dict:
 
 def direct_undim() -> dict:
     st = state_file()
-    base = st.get("baseline")
-    if base is None:
-        base = 100.0
-    out = direct_set(base)
+    out = direct_set(config().get("active_level", 100))
     st.update(out)
     st["dimmed"] = False
     STATE_DIR.mkdir(parents=True, exist_ok=True)
@@ -169,6 +167,7 @@ def main(argv: list[str]) -> int:
         if "timeout" in res:
             print(f"délai veille    : {res.get('timeout')} s")
             print(f"niveau veille   : {res.get('dim_level')} %")
+            print(f"niveau actif    : {res.get('active_level')} %")
             print(f"veille active   : {'oui' if res.get('enabled') else 'non'}")
             print(f"actuellement    : {'en veille' if res.get('dimmed') else 'actif'}")
             print(f"API             : http://{config()['host']}:{config()['port']}")
@@ -249,6 +248,17 @@ def main(argv: list[str]) -> int:
             print("démon pidimd non lancé", file=sys.stderr)
             return 1
         print(f"niveau de veille : {res.get('dim_level')} %")
+        return 0
+
+    if cmd in ("active-level", "active_level"):
+        if not args:
+            print("usage: pibright active-level <0-100>", file=sys.stderr)
+            return 2
+        res = api("/api/config", "POST", {"active_level": int(args[0])})
+        if res.get("offline"):
+            print("démon pidimd non lancé", file=sys.stderr)
+            return 1
+        print(f"niveau actif : {res.get('active_level')} %")
         return 0
 
     if cmd in ("enable", "disable"):

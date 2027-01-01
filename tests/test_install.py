@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 import shlex
@@ -6,9 +7,12 @@ import subprocess
 import tempfile
 import unittest
 
+import pidimd
+
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 INSTALL_SCRIPT = PROJECT_ROOT / "install.sh"
+CONFIG_TEMPLATE = PROJECT_ROOT / "config.json"
 
 
 class InstallerTest(unittest.TestCase):
@@ -111,6 +115,48 @@ class InstallerTest(unittest.TestCase):
                 "--user restart pidimd.service",
             ],
         )
+
+    def test_installs_default_config_with_private_permissions(self):
+        result = self._run("--no-start")
+        config = self.home / ".config/pidimd/config.json"
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(CONFIG_TEMPLATE.read_text()), pidimd.DEFAULT_CONFIG)
+        self.assertEqual(json.loads(config.read_text()), pidimd.DEFAULT_CONFIG)
+        self.assertEqual(config.stat().st_mode & 0o777, 0o600)
+
+    def test_existing_config_is_not_overwritten(self):
+        config = self.home / ".config/pidimd/config.json"
+        config.parent.mkdir(parents=True)
+        config.write_text('{"port": 9876}\n')
+
+        result = self._run("--no-start")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(config.read_text(), '{"port": 9876}\n')
+
+    def test_config_uses_home_path_when_xdg_config_home_is_set(self):
+        xdg_config_home = self.root / "xdg config"
+
+        result = self._run("--no-start", XDG_CONFIG_HOME=str(xdg_config_home))
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.home / ".config/pidimd/config.json").is_file())
+        self.assertTrue((xdg_config_home / "systemd/user/pidimd.service").is_file())
+        self.assertFalse((xdg_config_home / "pidimd/config.json").exists())
+
+    def test_dangling_config_symlink_is_not_replaced(self):
+        config = self.home / ".config/pidimd/config.json"
+        config.parent.mkdir(parents=True)
+        target = self.root / "missing-config.json"
+        config.symlink_to(target)
+
+        result = self._run("--no-start")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(config.is_symlink())
+        self.assertEqual(config.readlink(), target)
+        self.assertFalse(target.exists())
 
     def test_reinstallation_is_safe_and_refreshes_installed_files(self):
         first = self._run()

@@ -1,0 +1,11 @@
+{
+  "enabled": true,
+  "timeout": 300,
+  "dim_level": 15,
+  "active_level": 100,
+  "host": "127.0.0.1",
+  "port": 8765,
+  "device": null,
+  "token": null,
+  "wayland_display": "wayland-0"
+}

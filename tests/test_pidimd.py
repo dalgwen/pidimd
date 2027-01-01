@@ -98,8 +98,9 @@ class DaemonScreenPowerTest(unittest.TestCase):
         self.assertTrue(self.daemon.state["screen_off"])
         self.assertIsNone(self.daemon.state["baseline"])
 
-    def test_restore_wakes_screen_and_restores_baseline_after_config_change(self):
+    def test_restore_wakes_screen_and_uses_active_level_instead_of_baseline(self):
         self.daemon.config["dim_level"] = 0
+        self.daemon.config["active_level"] = 65
         with mock.patch.object(pidimd, "read_brightness", return_value=(128, 255)), \
                 mock.patch.object(pidimd, "set_percent", return_value=128) as set_percent, \
                 mock.patch.object(pidimd.subprocess, "run", side_effect=self._successful_wlopm) as run:
@@ -111,9 +112,52 @@ class DaemonScreenPowerTest(unittest.TestCase):
         self.assertEqual([call.args[0] for call in run.call_args_list], [
             ["wlopm", "--off", "*"], ["wlopm", "--on", "*"],
         ])
-        set_percent.assert_called_once_with(self.daemon.config, round(100 * 128 / 255, 1))
+        set_percent.assert_called_once_with(self.daemon.config, 65)
         self.assertFalse(result["dimmed"])
         self.assertFalse(self.daemon.state["screen_off"])
+
+    def test_active_level_defaults_to_100_and_is_clamped_in_config_updates(self):
+        self.assertEqual(pidimd.DEFAULT_CONFIG["active_level"], 100)
+        self.assertEqual(self.daemon.snapshot()["active_level"], 100)
+        with mock.patch.object(pidimd, "save_config"):
+            self.daemon.update_config({"active_level": 140})
+            self.assertEqual(self.daemon.config["active_level"], 100)
+            self.daemon.update_config({"active_level": -5})
+
+        self.assertEqual(self.daemon.config["active_level"], 0)
+
+    def test_legacy_restore_level_is_ignored_and_removed_on_config_save(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            config_dir = Path(temp_dir)
+            config_path = config_dir / "config.json"
+            config_path.write_text('{"restore_level": 35, "active_level": 70}\n')
+            with mock.patch.object(pidimd, "CONFIG_DIR", config_dir), \
+                    mock.patch.object(pidimd, "CONFIG_PATH", config_path):
+                self.daemon.config = pidimd.load_config()
+                self.assertNotIn("restore_level", self.daemon.config)
+
+                handler = pidimd.make_handler(self.daemon)
+                server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                self.addCleanup(server.server_close)
+                self.addCleanup(thread.join, 2)
+                self.addCleanup(server.shutdown)
+                url = f"http://127.0.0.1:{server.server_port}/api/config"
+                request = Request(
+                    url, data=json.dumps({"restore_level": 20}).encode(),
+                    method="POST", headers={"Content-Type": "application/json"},
+                )
+                with urlopen(request) as response:
+                    json.loads(response.read().decode())
+                with urlopen(url) as response:
+                    api_config = json.loads(response.read().decode())
+
+                saved_config = json.loads(config_path.read_text())
+
+        self.assertNotIn("restore_level", api_config)
+        self.assertNotIn("restore_level", saved_config)
+        self.assertEqual(saved_config["active_level"], 70)
 
     def test_failed_off_is_reported_and_retried(self):
         self.daemon.config["dim_level"] = 0
@@ -142,7 +186,7 @@ class DaemonScreenPowerTest(unittest.TestCase):
         self.daemon.config["dim_level"] = 0
         failure = pidimd.subprocess.CompletedProcess(["wlopm"], 1, "", "unavailable")
         with mock.patch.object(pidimd, "read_brightness", return_value=(128, 255)), \
-                mock.patch.object(pidimd, "set_percent", return_value=128), \
+                mock.patch.object(pidimd, "set_percent", return_value=128) as set_percent, \
                 mock.patch.object(pidimd.subprocess, "run", side_effect=[
                     self._successful_wlopm(["wlopm"]), failure, self._successful_wlopm(["wlopm"]),
                 ]) as run:
@@ -154,6 +198,7 @@ class DaemonScreenPowerTest(unittest.TestCase):
             restored = self.daemon.apply_restore()
 
         self.assertEqual(run.call_count, 3)
+        set_percent.assert_called_once_with(self.daemon.config, 100)
         self.assertFalse(restored["dimmed"])
         self.assertFalse(self.daemon.state["screen_off"])
 
@@ -203,6 +248,37 @@ class DaemonScreenPowerTest(unittest.TestCase):
 
 
 class PibrightErrorTest(unittest.TestCase):
+    def test_direct_undim_uses_configured_active_level_instead_of_saved_baseline(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with mock.patch.object(pibright, "STATE_DIR", Path(temp_dir)), \
+                    mock.patch.object(pibright, "STATE_PATH", Path(temp_dir) / "state.json"), \
+                    mock.patch.object(pibright, "state_file", return_value={"baseline": 23}), \
+                    mock.patch.object(pibright, "config", return_value={"active_level": 72}), \
+                    mock.patch.object(pibright, "direct_set", return_value={"percent": 72}) as direct_set:
+                result = pibright.direct_undim()
+
+        direct_set.assert_called_once_with(72)
+        self.assertFalse(result["dimmed"])
+
+    def test_direct_undim_defaults_to_100_without_configured_active_level(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with mock.patch.object(pibright, "STATE_DIR", Path(temp_dir)), \
+                    mock.patch.object(pibright, "STATE_PATH", Path(temp_dir) / "state.json"), \
+                    mock.patch.object(pibright, "state_file", return_value={"baseline": 23}), \
+                    mock.patch.object(pibright, "config", return_value={}), \
+                    mock.patch.object(pibright, "direct_set", return_value={"percent": 100}) as direct_set:
+                pibright.direct_undim()
+
+        direct_set.assert_called_once_with(100)
+
+    def test_active_level_command_updates_daemon_config(self):
+        response = {"active_level": 64}
+        with mock.patch.object(pibright, "api", return_value=response) as api, \
+                mock.patch("builtins.print"):
+            self.assertEqual(pibright.main(["active-level", "64"]), 0)
+
+        api.assert_called_once_with("/api/config", "POST", {"active_level": 64})
+
     def test_dim_and_undim_report_daemon_errors(self):
         with mock.patch.object(pibright, "api", return_value={"error": "wlopm failed"}), \
                 mock.patch("builtins.print") as print_output:

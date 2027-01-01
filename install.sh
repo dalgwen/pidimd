@@ -36,7 +36,7 @@ if [[ -z ${HOME:-} || ! -d $HOME ]]; then
 fi
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-for source in "$script_dir/pidimd.py" "$script_dir/pibright.py" "$script_dir/pidimd.service"; do
+for source in "$script_dir/pidimd.py" "$script_dir/pibright.py" "$script_dir/pidimd.service" "$script_dir/config.json"; do
     if [[ ! -f $source ]]; then
         printf 'Erreur : fichier requis introuvable : %s\n' "$source" >&2
         exit 1
@@ -68,12 +68,17 @@ if [[ $start_service == true ]]; then
 fi
 
 bin_dir="$HOME/.local/bin"
+config_dir="$HOME/.config/pidimd"
+config_path="$config_dir/config.json"
 config_home=${XDG_CONFIG_HOME:-"$HOME/.config"}
 service_dir="$config_home/systemd/user"
-mkdir -p -- "$bin_dir" "$service_dir"
+mkdir -p -- "$bin_dir" "$config_dir" "$service_dir"
 install -m 755 -- "$script_dir/pidimd.py" "$bin_dir/pidimd"
 install -m 755 -- "$script_dir/pibright.py" "$bin_dir/pibright"
 install -m 644 -- "$script_dir/pidimd.service" "$service_dir/pidimd.service"
+if [[ ! -e $config_path && ! -L $config_path ]]; then
+    install -m 600 -- "$script_dir/config.json" "$config_path"
+fi
 
 if [[ $start_service == true ]]; then
     systemctl --user daemon-reload

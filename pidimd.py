@@ -6,11 +6,11 @@ Principe :
   * l'inactivité est détectée par `swayidle` (protocole ext_idle_notifier_v1 supporté par labwc) ;
   * au terme du délai d'inactivité, la luminosité du backlight descend à `dim_level` (défaut 15 %) ;
     avec `dim_level` à 0, les sorties Wayland sont éteintes avec `wlopm` ;
-  * dès le retour d'activité, la luminosité d'avant est restaurée ;
+  * dès le retour d'activité, la luminosité revient au niveau `active_level` ;
   * une petite API HTTP JSON (locale par défaut) permet de piloter tout ça à distance.
 
 Fichiers :
-  ~/.config/pidimd/config.json   configuration (timeout, dim_level, port, token…)
+  ~/.config/pidimd/config.json   configuration (timeout, dim_level, active_level, port, token…)
   ~/.local/state/pidimd/state.json  état persistant (luminosité de référence et écran éteint)
 """
 from __future__ import annotations
@@ -42,7 +42,7 @@ DEFAULT_CONFIG = {
     "enabled": True,
     "timeout": 300,        # secondes d'inactivité avant extinction
     "dim_level": 15,       # luminosité en % lors de l'extinction
-    "restore_level": None, # None = restaurer la luminosité d'avant
+    "active_level": 100,   # luminosité en % au réveil
     "host": "127.0.0.1",
     "port": 8765,
     "device": None,        # None = détection automatique du backlight
@@ -58,6 +58,7 @@ def load_config() -> dict:
         cfg.update(json.loads(CONFIG_PATH.read_text()))
     except Exception:
         pass
+    cfg.pop("restore_level", None)
     return cfg
 
 
@@ -167,6 +168,7 @@ class Daemon:
             "enabled": bool(self.config["enabled"]),
             "timeout": int(self.config["timeout"]),
             "dim_level": self.config["dim_level"],
+            "active_level": self.config["active_level"],
             "brightness": cur,
             "baseline": self.state.get("baseline"),
             "dimmed": bool(self.state.get("dimmed")),
@@ -226,16 +228,12 @@ class Daemon:
 
     def apply_restore(self) -> dict:
         with self.lock:
-            baseline = self.state.get("baseline")
-            if baseline is None:
-                cur = self.current()
-                baseline = cur["percent"] if cur["percent"] is not None else 100.0
             error = self._wake_outputs()
             if error:
                 result = self.snapshot()
                 result["error"] = error
                 return result
-            set_percent(self.config, baseline)
+            set_percent(self.config, self.config["active_level"])
             self.state["dimmed"] = False
             self.state["idle_since"] = None
             self.state["last_activity"] = time.time()
@@ -274,11 +272,13 @@ class Daemon:
     def update_config(self, changes: dict) -> dict:
         with self.lock:
             restart_needed = False
-            for key in ("timeout", "dim_level", "restore_level", "host", "port", "token", "device"):
+            for key in ("timeout", "dim_level", "active_level", "host", "port", "token", "device"):
                 if key in changes and changes[key] is not None:
                     if key == "timeout":
                         changes[key] = max(5, int(changes[key]))
                     if key == "dim_level":
+                        changes[key] = max(0, min(100, int(changes[key])))
+                    if key == "active_level":
                         changes[key] = max(0, min(100, int(changes[key])))
                     if key == "port":
                         changes[key] = int(changes[key])
